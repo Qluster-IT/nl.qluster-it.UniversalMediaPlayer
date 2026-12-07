@@ -107,7 +107,10 @@ async function setup(t, rooms) {
                     break;
                 case 'SetPlayMode': target.playMode = args.NewPlayMode; break;
                 case 'Play':
-                    target.state = target.reconnectUri === target.uri ? 'TRANSITIONING' : 'PLAYING';
+                    if (target.playDelay) {
+                        target.state = 'TRANSITIONING';
+                        setTimeout(() => { target.state = 'PLAYING'; }, target.playDelay);
+                    } else target.state = target.reconnectUri === target.uri ? 'TRANSITIONING' : 'PLAYING';
                     if (target.deferQueueTrack && target.uri.startsWith('x-rincon-queue:')) {
                         target.track = target.items[Number(target.number) - 1];
                     }
@@ -127,6 +130,10 @@ async function setup(t, rooms) {
                     else target.time = args.Target;
                     break;
                 case 'BecomeCoordinatorOfStandaloneGroup':
+                    if (target.leader === target.id) {
+                        const remaining = rooms.filter(item => item !== target && item.leader === target.id);
+                        if (remaining.length) remaining.forEach(item => { item.leader = remaining[0].id; });
+                    }
                     target.leader = target.id;
                     target.uri = target.track = '';
                     target.state = 'STOPPED';
@@ -401,6 +408,226 @@ test('speaker-source controls use the owning UMP queue instead of competing with
     assert.equal(item.track, file(2).url);
     assert.equal((await session.stop()).ok, true);
     assert.equal((await mediaWidget.playlist({homey, body: {speaker: target.id, size: 50}})).unavailable, true);
+});
+
+test('widget Play and playlist selection reclaim an interrupted Sonos queue', async t => {
+    const item = room('RECLAIM', {items: [], revision: 1});
+    const {speaker, calls, device} = await setup(t, [item]);
+    const target = speaker(item, {name: 'Room'});
+    target.queue = {endpoint: target.endpoint, service: 'urn:schemas-sonos-com:service:Queue:1'};
+    const files = [1, 2].map(index => ({...file(index), id: `item-${index}`}));
+    const values = {volume_set: 0.39};
+    const errors = [];
+    const homey = {__: key => key, images: {createImage: async () => ({setUrl() {}, update: async () => {}})},
+        drivers: {getDriver: () => ({getDevices: () => [device]})},
+        app: {speakerPlayback: {select: async () => target, selectForControl: async () => target}}};
+    Object.assign(device, {homey, driver: {Triggers: {}}, getData: () => ({id: 'reclaim-player'}),
+        getName: () => 'Player', getAvailable: () => true,
+        getSetting: () => false, getCapabilityValue: key => values[key],
+        setCapabilityValue: async (key, value) => { values[key] = value; },
+        setAlbumArtImage: async () => {}, log() {}, error: (...args) => errors.push(args),
+        server: {browseById: async () => files}});
+    await device.setStoreValue(DEFAULT_TARGET, target);
+    const playlist = device.playlistManager = new PlaylistManager({homey, uPnPPlayer: device});
+    playlist.RestorePlayback();
+    t.after(async () => { await playlist.Dispose(); DirectSpeakerSession.controller.abandonOwnership('reclaim-player'); });
+    await playlist.PlayFolder({mode: 'normal'}, async () => ({id: 'album'}));
+    assert.deepEqual(item.items, files.map(entry => entry.url));
+    item.time = '0:00:27';
+    await playlist.Pause();
+    const pausedAt = calls.length;
+    await mediaWidget.control({homey, body: {player: 'reclaim-player', action: 'play'}});
+    assert.equal(item.time, '0:00:27');
+    assert.deepEqual(calls.slice(pausedAt).map(call => call.action).filter(action => action !== 'Browse'), ['Play']);
+    const failedReadAt = calls.length;
+    item.failRead = 'GetTransportInfo';
+    await assert.rejects(playlist.Play({takeover: true}));
+    assert.deepEqual(calls.slice(failedReadAt).map(call => call.action).filter(action => action !== 'Browse'), []);
+    item.uri = item.track = 'http://radio.lan/foreign';
+    await playlist.CheckSpeakerProgress(playlist.playbackRevision);
+    assert.equal(playlist.paused, true);
+    const before = calls.length;
+    await mediaWidget.control({homey, body: {player: 'reclaim-player', action: 'play'}});
+    assert.equal(item.track, files[0].url);
+    assert.deepEqual(item.items, files.map(entry => entry.url));
+    assert.equal(playlist.playing, true);
+    assert(!calls.slice(before).some(call => call.action === 'Stop'));
+
+    item.uri = item.track = 'http://radio.lan/another';
+    await mediaWidget.control({homey, body: {player: 'reclaim-player', action: 'playQueueItem', number: 2, item: 'item-2'}});
+    assert.equal(item.track, files[1].url);
+    assert.deepEqual(item.items, files.map(entry => entry.url));
+    assert.equal(playlist.playingIndex, 1);
+    assert.equal((await playlist.directSession.stop({restore: false})).ok, true);
+});
+
+test('large native Sonos queues are complete while DLNA keeps a bounded handoff', async t => {
+    const sonos = room('LARGE_NATIVE', {items: [], revision: 1});
+    const dlna = room('LARGE_DLNA');
+    const {speaker, controller} = await setup(t, [sonos, dlna]);
+    const items = Array.from({length: 50}, (_, index) => ({...file(index + 1), index}));
+    const order = items.slice().reverse();
+    const target = speaker(sonos);
+    target.queue = {endpoint: target.endpoint, service: 'urn:schemas-sonos-com:service:Queue:1'};
+    const native = controller(target);
+    assert.equal((await native.start(target, order[20], {restore: false,
+        queue: {items: order, index: 20, repeat: true}})).ok, true);
+    assert.deepEqual(sonos.items, order.map(item => item.url));
+    assert.equal(sonos.track, order[20].url);
+    assert.equal(sonos.playMode, 'REPEAT_ALL');
+    await native.stop({restore: false});
+
+    const renderer = speaker(dlna, {protocol: 'dlna'});
+    const direct = controller(renderer);
+    assert.equal((await direct.start(renderer, order[20], {restore: false,
+        queue: {items: order, index: 20, repeat: true}})).ok, true);
+    assert.equal(dlna.next, order[21].url);
+    assert.equal(direct.journal.units[0].handoff.items.length, 33);
+    await direct.stop({restore: false});
+});
+
+test('explicit takeover can restart a multi-renderer session after one source changes', async t => {
+    const rooms = [room('RECLAIM_FIRST'), room('RECLAIM_SECOND')];
+    const {speaker, controller, calls} = await setup(t, rooms);
+    const targets = rooms.map(item => speaker(item, {protocol: 'dlna'}));
+    const selection = {id: 'group:reclaim', targets};
+    const session = controller(selection);
+    assert.equal((await session.start(selection, file(1), {restore: false})).ok, true);
+    rooms[1].uri = rooms[1].track = 'http://radio.lan/foreign';
+    const before = calls.length;
+    const result = await session.start(selection, file(2), {restore: false, takeover: true});
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert(rooms.every(item => item.track === file(2).url && item.state === 'PLAYING'));
+    assert(!calls.slice(before).some(call => call.action === 'Stop'));
+    await session.stop({restore: false});
+});
+
+test('joining an owned Sonos room transfers it without stopping its previous group', async t => {
+    const destination = room('JOIN_DESTINATION');
+    const other = room('JOIN_OTHER');
+    const joining = room('JOIN_ROOM', {lostJoin: true, lostDetach: true});
+    const {speaker, controller, calls, device} = await setup(t, [destination, other, joining]);
+    const targets = [destination, other, joining].map(item => speaker(item, {name: item.id}));
+    device.getData = () => ({id: 'join-owner'});
+    device.getAvailable = () => true;
+    const session = controller(targets[2]);
+    let suspended = false;
+    device.playlistManager = {directSession: session, SuspendMovedRoom: async () => { suspended = true; }};
+    const homey = {__: key => key, drivers: {getDriver: () => ({getDevices: () => [device]})},
+        app: {speakerPlayback: {
+            selectForControl: async ({id}) => targets.find(target => target.id === id),
+            listSpeakers: async () => targets
+        }}};
+    t.after(() => DirectSpeakerSession.controller.abandonOwnership('join-owner'));
+    assert.equal((await session.start(targets[2], file(1), {restore: false})).ok, true);
+    joining.leader = other.id;
+    const body = {speaker: targets[0].id, action: 'listRooms'};
+    const listed = await widgetSpeaker.control(homey, body);
+    assert(listed.rooms.find(entry => entry.id === targets[2].id).editable);
+    const start = calls.length;
+    const result = await widgetSpeaker.control(homey, {...body, action: 'joinRoom', value: targets[2].id});
+    assert(result.rooms.find(entry => entry.id === targets[2].id).joined);
+    assert.equal(joining.leader, destination.id);
+    assert.equal(other.leader, other.id);
+    assert.equal(other.state, 'PLAYING');
+    assert.equal(suspended, true);
+    assert.equal(DirectSpeakerSession.controller.getOwner(targets[2]), undefined);
+    assert.deepEqual(calls.slice(start).map(call => call.action), ['BecomeCoordinatorOfStandaloneGroup', 'SetAVTransportURI']);
+});
+
+test('a managed temporary Sonos group can add and remove another room', async t => {
+    const rooms = [room('TEMP_PRIMARY'), room('TEMP_FOLLOWER'), room('TEMP_EXTRA')];
+    const {speaker, controller, device} = await setup(t, rooms);
+    const targets = rooms.map(item => speaker(item, {name: item.id}));
+    const selection = {id: 'group:temporary', targets: targets.slice(0, 2)};
+    device.getData = () => ({id: 'temporary-owner'});
+    const session = controller(selection);
+    session.playback.selectForControl = async ({id}) => id === selection.id
+        ? selection : targets.find(target => target.id === id);
+    const homey = {__: key => key, drivers: {getDriver: () => ({getDevices: () => [device]})},
+        app: {speakerPlayback: {
+            selectForControl: async ({id}) => targets.find(target => target.id === id),
+            listSpeakers: async () => targets
+        }}};
+    t.after(() => DirectSpeakerSession.controller.abandonOwnership('temporary-owner'));
+    assert.equal((await session.start(selection, file(1), {restore: false, group: true})).ok, true);
+    assert.equal(session.journal.units[0].joins.length, 1);
+    const body = {speaker: targets[0].id, value: targets[2].id};
+    await widgetSpeaker.regroup(homey, {...body, action: 'joinRoom'}, session);
+    assert.equal(rooms[2].leader, rooms[0].id);
+    assert.equal((await session.status()).ok, true);
+    await widgetSpeaker.regroup(homey, {...body, action: 'leaveRoom'}, session);
+    assert.equal(rooms[2].leader, rooms[2].id);
+    assert.equal((await session.status()).ok, true);
+    assert.equal((await session.stop({restore: false})).ok, true);
+});
+
+test('moving a managed follower keeps the original coordinator under UMP control', async t => {
+    const leader = room('KEEP_LEADER');
+    const follower = room('KEEP_FOLLOWER', {leader: leader.id});
+    const destination = room('KEEP_DESTINATION');
+    const {speaker, controller, device, calls} = await setup(t, [leader, follower, destination]);
+    const targets = [leader, follower, destination].map(item => speaker(item, {name: item.id}));
+    device.getData = () => ({id: 'keep-owner'});
+    device.getAvailable = () => true;
+    const session = controller(targets[0]);
+    session.playback.selectForControl = async ({id}) => targets.find(target => target.id === id);
+    let suspended = false;
+    device.playlistManager = {directSession: session, SuspendMovedRoom: async () => { suspended = true; }};
+    const homey = {__: key => key, drivers: {getDriver: () => ({getDevices: () => [device]})},
+        app: {speakerPlayback: {
+            selectForControl: async ({id}) => targets.find(target => target.id === id),
+            listSpeakers: async () => targets
+        }}};
+    t.after(() => DirectSpeakerSession.controller.abandonOwnership('keep-owner'));
+    assert.equal((await session.start(targets[0], file(1), {restore: false, followGroup: true})).ok, true);
+    const before = calls.length;
+    await widgetSpeaker.control(homey, {speaker: targets[2].id, action: 'joinRoom', value: targets[1].id});
+    assert.equal(follower.leader, destination.id);
+    assert.equal(leader.state, 'PLAYING');
+    assert.equal(suspended, false);
+    assert.equal(DirectSpeakerSession.controller.getOwner(targets[0]), 'keep-owner');
+    assert.equal(DirectSpeakerSession.controller.getOwner(targets[1]), undefined);
+    assert.equal((await session.status()).ok, true);
+    assert(!calls.slice(before).some(call => call.action === 'Stop'));
+    assert.equal((await session.stop({restore: false})).ok, true);
+});
+
+test('bonded Sonos rooms cannot be moved with Join', async t => {
+    const destination = room('BOND_DESTINATION');
+    const pair = room('BOND_PRIMARY', {bonded: 'RINCON_BOND_SECOND',
+        bond: 'RINCON_BOND_PRIMARY:LF;RINCON_BOND_SECOND:RF'});
+    const {speaker, calls} = await setup(t, [destination, pair]);
+    const targets = [destination, pair].map(item => speaker(item, {name: item.id}));
+    const homey = {__: key => key, drivers: {getDriver: () => ({getDevices: () => []})},
+        app: {speakerPlayback: {
+            selectForControl: async ({id}) => targets.find(target => target.id === id),
+            listSpeakers: async () => targets
+        }}};
+    const listed = await widgetSpeaker.control(homey, {speaker: targets[0].id, action: 'listRooms'});
+    assert.equal(listed.rooms.find(entry => entry.id === targets[1].id).editable, false);
+    await assert.rejects(widgetSpeaker.control(homey,
+        {speaker: targets[0].id, action: 'joinRoom', value: targets[1].id}), /Bonded/);
+    assert.deepEqual(calls, []);
+});
+
+test('joining another group coordinator leaves its other rooms together', async t => {
+    const destination = room('MOVE_DESTINATION');
+    const leader = room('MOVE_LEADER');
+    const first = room('MOVE_FIRST', {leader: leader.id});
+    const second = room('MOVE_SECOND', {leader: leader.id});
+    const {speaker, calls} = await setup(t, [destination, leader, first, second]);
+    const targets = [destination, leader, first, second].map(item => speaker(item, {name: item.id}));
+    const homey = {__: key => key, drivers: {getDriver: () => ({getDevices: () => []})},
+        app: {speakerPlayback: {
+            selectForControl: async ({id}) => targets.find(target => target.id === id),
+            listSpeakers: async () => targets
+        }}};
+    await widgetSpeaker.control(homey, {speaker: targets[0].id, action: 'joinRoom', value: targets[1].id});
+    assert.equal(leader.leader, destination.id);
+    assert.equal(first.leader, first.id);
+    assert.equal(second.leader, first.id);
+    assert.deepEqual(calls.map(call => call.target), [leader.id, leader.id]);
 });
 
 test('widget spectrum audio proxies ranged chunks of only the current UMP track', async t => {
@@ -1053,6 +1280,42 @@ test('unverifiable member volume prevents playback on the temporary group and re
     assert.deepEqual([a.volume, b.volume], [50, 40]);
     assert.equal(b.leader, b.id);
     assert.deepEqual([a.state, b.state], ['PLAYING', 'PLAYING']);
+});
+
+test('Samsung TV playback can continue when external audio rejects a nonzero volume', async t => {
+    const tv = room('TV', {reject: {SetVolume: [501, 'Action Failed']}});
+    const {calls, speaker, controller} = await setup(t, [tv]);
+    const target = speaker(tv, {protocol: 'dlna', kind: 'tv', samsung: true});
+    const session = controller(target);
+    const result = await session.start(target, file(1), {volume: 25, restore: false});
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.active, true);
+    assert.equal(result.skipped[0].operation, 'setVolume');
+    assert.equal(tv.state, 'PLAYING');
+    assert.equal((await session.stop()).ok, true);
+
+    const writes = calls.filter(call => call.action === 'SetAVTransportURI').length;
+    const muted = await session.start(target, file(2), {volume: 0, restore: false});
+    assert.equal(muted.ok, false);
+    assert.equal(muted.active, false);
+    assert.equal(calls.filter(call => call.action === 'SetAVTransportURI').length, writes);
+
+    const capped = speaker(tv, {protocol: 'dlna', kind: 'tv', samsung: true, maxVolume: 20});
+    const limited = await controller(capped).start(capped, file(3), {volume: 25, restore: false});
+    assert.equal(limited.ok, false);
+    assert.equal(limited.active, false);
+    assert.equal(calls.filter(call => call.action === 'SetAVTransportURI').length, writes);
+});
+
+test('Samsung TV playback allows a slow renderer to confirm the exact requested track', async t => {
+    const tv = room('TV', {playDelay: 5500});
+    const {speaker, controller} = await setup(t, [tv]);
+    const target = speaker(tv, {protocol: 'dlna', kind: 'tv', samsung: true});
+    const session = controller(target);
+    const result = await session.start(target, file(1), {restore: false});
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.active, true);
+    assert.equal((await session.stop()).ok, true);
 });
 
 test('DLNA reports unsupported pause rather than substituting Stop or reloading on resume', async t => {

@@ -126,6 +126,21 @@ test('selecting a playlist track continues from that point after restart in norm
     }
 });
 
+test('native queues contain the complete playlist in its saved playback order', () => {
+    const playlist = Object.create(PlaylistManager.prototype);
+    playlist.files = Array.from({length: 50}, (_, index) =>
+        ({id: String(index), url: `http://example.test/${index}`, duration: 1000}));
+    playlist.order = playlist.files.map((_, index) => 49 - index);
+    playlist.playingIndex = 25;
+    playlist.mode = 'randomrepeat';
+    playlist.RunDirectFlows = () => false;
+    const queue = playlist.SpeakerQueue();
+    assert.equal(queue.items.length, 50);
+    assert.deepEqual(queue.items.map(item => item.index), playlist.order);
+    assert.equal(queue.index, playlist.order.indexOf(25));
+    assert.equal(queue.repeat, true);
+});
+
 test('play next moves an existing track and adds another without reshuffling, including after restart', async t => {
     const {create, files, folder, triggered} = restartFixture(t);
     files.push({id: 'third', name: 'third', url: 'http://example.test/third', duration: 20000});

@@ -62,14 +62,22 @@ TVs are added with the TV device class.
 When a Media Server plays on the device, the device controls that playlist. Paired devices use their
 Homey name in speaker lists and stay selectable as a playback target or widget source.
 
-Samsung TVs also get an on/off button. Off works like the remote's power button (a Frame switches to
-art mode, which shows as off); a TV that is fully off is switched on over the network (Wake-on-LAN).
-Some Frames don't always report whether they show art. When they don't, on/off presses the power button once, like the
-remote, and the button keeps its previous state.
+Samsung TVs also get an on/off button. **Frame: Off button** in the device settings
+chooses **Art mode** (default) or **Fully off** for a Frame's normal Off control.
+The extra button offers the opposite action: **Off** for full power-off when the
+normal control uses Art, or **Art mode** when the normal control fully switches off.
+The on/off state treats Art as off only when the normal control uses Art mode.
+Full power-off uses a long power-button press, including from Art mode.
+A fully-off TV is switched on over the network (Wake-on-LAN).
+Art mode requests must be confirmed by the TV; an unanswered request reports an error.
 The first time, the TV asks to allow **Universal Media Player**; choose Allow on the TV.
 
 **Turn on and off automatically** (off by default) is for announcements. If the TV is off, UMP turns it
 on first, plays the announcement and turns it off again afterwards; a TV that was already on stays on.
+For Frames, **Frame: automatic off** in the device settings chooses **Art mode**
+(default) or **Fully off** after the announcement. Art mode still counts as
+inactive TV playback for automatic power. This setting is independent of the
+normal Off button's setting.
 Music never turns a TV on: switch it on yourself. Set it in the device settings for an announcement
 to that device, per speaker in a saved group, or in the app settings (**Speakers**) for **All speakers**.
 The **All speakers (no TVs)** choices never turn anything on. A TV that doesn't respond is woken, but
@@ -81,9 +89,13 @@ It works on the device, in Homey's standard input Flow cards and in the widget. 
 (Arc, Beam, Ray, Playbar, Playbase, Amp) switch to **TV** (HDMI ARC or optical); Sonos models with
 a line-in (such as Five, Play:5, Port and Connect) switch to **Line-in**. **Music** switches back to the
 Sonos queue. TV audio is only played by the soundbar itself, so a grouped soundbar leaves its group;
-a line-in plays on the whole group. Samsung TVs switch to TV or HDMI 1–4 with remote keys while the
-TV is on. The TV doesn't report its current input: the widget doesn't show one, and the device shows
-the last input selected through Homey. Not every model has every HDMI input.
+a line-in plays on the whole group. Samsung TVs switch inputs while the TV is on. On newer models,
+enable **IP Remote** in the TV's network expert settings for direct HDMI selection; approve the
+TV's connection prompt when selecting HDMI for the first time. Older TVs use remote keys, which
+some models may ignore. The widget doesn't show the current input, and the device shows the last
+input selected through Homey. Not every model has every HDMI input.
+When a Samsung TV uses external audio and refuses a nonzero volume adjustment, music plays at
+the current audio-system volume instead.
 An input can't be changed while a Media Server plays on the device. This only applies within one Homey:
 UMP on another Homey doesn't know about that playback and can still change the input.
 
@@ -123,9 +135,10 @@ In Sonos speaker mode, the widget shows **TV audio** or **Line-In** when the
 speaker reports that input. For TV audio, it also shows the incoming format
 when the soundbar reports a recognized one. It cannot identify the device or HDMI port selected
 on the TV itself. Open **Config** to see the current group, its
-coordinator, and rooms in other groups. You can add a standalone room or remove
-an eligible room from the current group. The widget does not dismantle other
-groups, separate stereo pairs, or interrupt a speaker that UMP is managing.
+coordinator, and rooms in other groups. Join can move an eligible room from
+another group or UMP playback into the current group without deliberately
+stopping other rooms. Bonded rooms cannot be moved individually. You can also
+remove eligible rooms.
 The header shows the coordinator and room count for grouped playback. **Group
 volume** changes the whole group; the sliders next to room names change only
 those rooms. These controls are shown when the speaker exposes them.
@@ -133,7 +146,7 @@ You can also open **Config → Group rooms** while using a UMP library: select a
 individual Sonos room as the playback target (or use it as the device default).
 Changing the live Sonos group does not change the selected source or target.
 While a Media Server plays to that Sonos group, its own widget can still add and remove rooms; the
-playback continues with the new group. Rooms playing for another Media Server on the same Homey stay locked.
+playback continues with the new group.
 **Config** also shows **Input** and **Power** for the selected source or destination when the device
 supports them. Power and Samsung inputs require the TV to be added as a Playback Device.
 
@@ -174,7 +187,7 @@ Use **Reload** to refresh the list.
 Ordinary playback to a single Sonos destination uses its existing group without
 regrouping. A group icon next to the destination shows when it has multiple
 rooms. Use **Config → Group rooms** to adjust the group or individual room
-volumes during playback. Stop UMP playback before changing group membership.
+volumes and change eligible group membership during playback.
 Widget errors appear at the top for 10 seconds, or
 until you click the popup or elsewhere in the widget.
 Widget and setup speaker pickers show the last discovered devices while Homey checks
@@ -195,6 +208,8 @@ When a selected speaker is playing UMP's queue, its Library, Playlist and
 transport controls use the owning UMP player, even when another widget started
 playback. Existing native playback can be controlled without loading media;
 choosing a Library track explicitly starts UMP playback.
+Pressing Play or selecting a saved Playlist track can also take control again
+after another source interrupted UMP playback.
 Room volume and mute stay adjustable during playback.
 Windows media renderers' typed playback and volume responses are supported; their
 successful Stop can leave the renderer paused at the beginning while UMP is stopped.

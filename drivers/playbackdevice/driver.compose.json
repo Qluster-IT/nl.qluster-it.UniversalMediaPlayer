@@ -79,6 +79,152 @@
         "ko": "이 기기의 안내 방송용: 꺼져 있으면 먼저 켜고 나중에 다시 끕니다. Samsung TV처럼 켜고 끌 수 있는 기기에만 적용됩니다.",
         "ar": "للإعلانات على هذا الجهاز: إذا كان مطفأً، يُشغَّل أولاً ثم يُطفأ مرة أخرى بعد ذلك. فقط للأجهزة التي يمكن تشغيلها وإيقافها، مثل تلفزيونات Samsung."
       }
+    },
+    {
+      "id": "frame_auto_off",
+      "type": "dropdown",
+      "value": "art",
+      "label": {
+        "en": "Frame: automatic off",
+        "nl": "Frame: automatisch uit",
+        "de": "Frame: automatisch ausschalten",
+        "fr": "Frame : extinction automatique",
+        "it": "Frame: spegnimento automatico",
+        "es": "Frame: apagado automático",
+        "da": "Frame: automatisk slukning",
+        "no": "Frame: automatisk avslåing",
+        "sv": "Frame: automatisk avstängning",
+        "pl": "Frame: automatyczne wyłączanie",
+        "ru": "Frame: автоматическое выключение",
+        "ko": "Frame: 자동 끄기",
+        "ar": "Frame: الإيقاف التلقائي"
+      },
+      "hint": {
+        "en": "Only for Samsung Frame TVs. Choose what automatic off after an announcement does.",
+        "nl": "Alleen voor Samsung Frame-tv's. Kies wat automatisch uit na een melding doet.",
+        "de": "Nur für Samsung Frame-Fernseher. Wählen Sie das Verhalten nach einer Durchsage.",
+        "fr": "Uniquement pour les téléviseurs Samsung Frame. Choisissez le comportement après une annonce.",
+        "it": "Solo per TV Samsung Frame. Scegli il comportamento dopo un annuncio.",
+        "es": "Solo para televisores Samsung Frame. Elige qué ocurre después de un aviso.",
+        "da": "Kun til Samsung Frame-tv. Vælg adfærden efter en meddelelse.",
+        "no": "Bare for Samsung Frame-TV-er. Velg hva som skjer etter en kunngjøring.",
+        "sv": "Endast för Samsung Frame-tv. Välj beteendet efter ett meddelande.",
+        "pl": "Tylko dla telewizorów Samsung Frame. Wybierz zachowanie po komunikacie.",
+        "ru": "Только для телевизоров Samsung Frame. Выберите поведение после объявления.",
+        "ko": "Samsung Frame TV에만 적용됩니다. 안내 방송 후 동작을 선택하세요.",
+        "ar": "لتلفزيونات Samsung Frame فقط. اختر السلوك بعد الإعلان."
+      },
+      "values": [
+        {
+          "id": "art",
+          "label": {
+            "en": "Art mode",
+            "nl": "Art-modus",
+            "de": "Kunstmodus",
+            "fr": "Mode Art",
+            "it": "Modalità Arte",
+            "es": "Modo Arte",
+            "da": "Kunsttilstand",
+            "no": "Kunstmodus",
+            "sv": "Konstläge",
+            "pl": "Tryb sztuki",
+            "ru": "Режим искусства",
+            "ko": "아트 모드",
+            "ar": "وضع الفن"
+          }
+        },
+        {
+          "id": "off",
+          "label": {
+            "en": "Fully off",
+            "nl": "Volledig uit",
+            "de": "Vollständig aus",
+            "fr": "Complètement éteint",
+            "it": "Completamente spenta",
+            "es": "Completamente apagado",
+            "da": "Helt slukket",
+            "no": "Helt av",
+            "sv": "Helt avstängd",
+            "pl": "Całkowicie wyłączony",
+            "ru": "Полностью выключен",
+            "ko": "완전히 끄기",
+            "ar": "إيقاف كامل"
+          }
+        }
+      ]
+    },
+    {
+      "id": "frame_manual_off",
+      "type": "dropdown",
+      "value": "art",
+      "label": {
+        "en": "Frame: Off button",
+        "nl": "Frame: Uit-knop",
+        "de": "Frame: Aus-Taste",
+        "fr": "Frame : bouton Arrêt",
+        "it": "Frame: pulsante Spegni",
+        "es": "Frame: botón Apagar",
+        "da": "Frame: Sluk-knap",
+        "no": "Frame: Av-knapp",
+        "sv": "Frame: Av-knapp",
+        "pl": "Frame: przycisk Wyłącz",
+        "ru": "Frame: кнопка выключения",
+        "ko": "Frame: 끄기 버튼",
+        "ar": "Frame: زر الإيقاف"
+      },
+      "hint": {
+        "en": "Only for Samsung Frame TVs. Choose what the normal Off button does. The extra button offers the other action: fully off or Art mode.",
+        "nl": "Alleen voor Samsung Frame-tv's. Kies wat de normale Uit-knop doet. De extra knop biedt de andere actie: volledig uit of Art-modus.",
+        "de": "Nur für Samsung Frame-Fernseher. Wählen Sie die Funktion der normalen Aus-Taste. Die zusätzliche Taste bietet die andere Aktion: vollständig aus oder Kunstmodus.",
+        "fr": "Uniquement pour les téléviseurs Samsung Frame. Choisissez la fonction du bouton Arrêt normal. Le bouton supplémentaire propose l'autre action : extinction complète ou mode Art.",
+        "it": "Solo per TV Samsung Frame. Scegli la funzione del normale pulsante Spegni. Il pulsante aggiuntivo offre l'altra azione: spegnimento completo o modalità Arte.",
+        "es": "Solo para televisores Samsung Frame. Elige la función del botón Apagar normal. El botón adicional ofrece la otra acción: apagado completo o modo Arte.",
+        "da": "Kun til Samsung Frame-tv. Vælg funktionen for den normale Sluk-knap. Den ekstra knap tilbyder den anden handling: helt slukket eller Kunsttilstand.",
+        "no": "Bare for Samsung Frame-TV-er. Velg funksjonen til den vanlige Av-knappen. Ekstraknappen tilbyr den andre handlingen: helt av eller Kunstmodus.",
+        "sv": "Endast för Samsung Frame-tv. Välj funktionen för den vanliga Av-knappen. Extraknappen erbjuder den andra åtgärden: helt avstängd eller Konstläge.",
+        "pl": "Tylko dla telewizorów Samsung Frame. Wybierz funkcję zwykłego przycisku Wyłącz. Dodatkowy przycisk oferuje drugą czynność: całkowite wyłączenie lub tryb sztuki.",
+        "ru": "Только для телевизоров Samsung Frame. Выберите действие обычной кнопки выключения. Дополнительная кнопка предлагает другое действие: полное выключение или режим искусства.",
+        "ko": "Samsung Frame TV에만 적용됩니다. 일반 끄기 버튼의 동작을 선택하세요. 추가 버튼은 다른 동작인 완전히 끄기 또는 아트 모드를 제공합니다.",
+        "ar": "لتلفزيونات Samsung Frame فقط. اختر وظيفة زر الإيقاف العادي. يوفر الزر الإضافي الإجراء الآخر: الإيقاف الكامل أو وضع الفن."
+      },
+      "values": [
+        {
+          "id": "art",
+          "label": {
+            "en": "Art mode",
+            "nl": "Art-modus",
+            "de": "Kunstmodus",
+            "fr": "Mode Art",
+            "it": "Modalità Arte",
+            "es": "Modo Arte",
+            "da": "Kunsttilstand",
+            "no": "Kunstmodus",
+            "sv": "Konstläge",
+            "pl": "Tryb sztuki",
+            "ru": "Режим искусства",
+            "ko": "아트 모드",
+            "ar": "وضع الفن"
+          }
+        },
+        {
+          "id": "off",
+          "label": {
+            "en": "Fully off",
+            "nl": "Volledig uit",
+            "de": "Vollständig aus",
+            "fr": "Complètement éteint",
+            "it": "Completamente spenta",
+            "es": "Completamente apagado",
+            "da": "Helt slukket",
+            "no": "Helt av",
+            "sv": "Helt avstängd",
+            "pl": "Całkowicie wyłączony",
+            "ru": "Полностью выключен",
+            "ko": "완전히 끄기",
+            "ar": "إيقاف كامل"
+          }
+        }
+      ]
     }
   ]
 }

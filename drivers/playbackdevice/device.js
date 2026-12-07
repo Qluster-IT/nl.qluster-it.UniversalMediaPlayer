@@ -7,6 +7,7 @@ const {Transform} = require('node:stream');
 const {ORDER, features, capabilities, values} = require('../../lib/speaker-device');
 const widgetPlayback = require('../../lib/widget-playback');
 const samsung = require('../../lib/samsung-tv');
+const samsungIp = require('../../lib/samsung-ip-control');
 const speakerInputs = require('../../lib/speaker-inputs');
 const {controller} = require('../../lib/direct-speaker-session');
 
@@ -24,6 +25,7 @@ class SpeakerDevice extends Homey.Device {
             await this.setClass('tv').catch(error => this.error('Unable to set the TV device class:', error));
         }
         await this.syncCapabilities(features(this.getStoreValue('protocol'), null, this.getStoreValue('features') || {}));
+        await this.syncFrameButton();
         this.registerListeners();
         this.onSpeakerUpdate = id => { if (id === this.speakerId) this.scheduleRefresh(200); };
         this.onPlayerUpdate = () => {
@@ -49,13 +51,47 @@ class SpeakerDevice extends Homey.Device {
             volume_up: () => this.command('volumeUp'),
             volume_down: () => this.command('volumeDown'),
             onoff: value => this.settle(this.setPower(value)),
-            media_input: value => this.selectInput(value)
+            media_input: value => this.selectInput(value),
+            'button.art_mode': () => this.settle(this.frameOffMode() === 'art'
+                ? this.setPower(false, {fullyOff: true}) : this.setArtMode())
         };
         this.listening ??= new Set();
         for (const [capability, action] of Object.entries(actions)) {
             if (this.listening.has(capability) || !this.hasCapability(capability)) continue;
             this.registerCapabilityListener(capability, action);
             this.listening.add(capability);
+        }
+    }
+
+    frameOffMode(automatic = false) {
+        const mode = this.getSetting(automatic ? 'frame_auto_off' : 'frame_manual_off') ?? 'art';
+        if (!['art', 'off'].includes(mode)) throw new Error('Invalid Frame off mode.');
+        return mode;
+    }
+
+    async syncFrameButton(mode = this.frameOffMode()) {
+        if (!this.getStoreValue('samsung')?.frame) return;
+        if (!this.hasCapability('button.art_mode')) await this.addCapability('button.art_mode');
+        if (this.frameButtonMode !== mode) {
+            await this.setCapabilityOptions('button.art_mode', {title: mode === 'art' ? {
+                en: 'Off', nl: 'Uit', de: 'Aus', fr: 'Éteindre', it: 'Spegni', es: 'Apagar',
+                da: 'Sluk', no: 'Av', sv: 'Av', pl: 'Wyłącz', ru: 'Выключить', ko: '끄기', ar: 'إيقاف'
+            } : {
+                en: 'Art mode', nl: 'Art-modus', de: 'Kunstmodus', fr: 'Mode Art',
+                it: 'Modalità Arte', es: 'Modo Arte', da: 'Kunsttilstand', no: 'Kunstmodus',
+                sv: 'Konstläge', pl: 'Tryb sztuki', ru: 'Режим искусства', ko: '아트 모드', ar: 'وضع الفن'
+            }});
+            this.frameButtonMode = mode;
+        }
+        this.registerListeners();
+    }
+
+    async onSettings({newSettings, changedKeys}) {
+        if (changedKeys.includes('frame_manual_off')) {
+            if (!['art', 'off'].includes(newSettings.frame_manual_off)) throw new Error('Invalid Frame off mode.');
+            await this.syncFrameButton(newSettings.frame_manual_off);
+            this.powerCheckedAt = 0;
+            this.scheduleRefresh(1000);
         }
     }
 
@@ -90,14 +126,34 @@ class SpeakerDevice extends Homey.Device {
         if (!this.getStoreValue('samsung')) return this.command('setInput', value);
         const key = speakerInputs.SAMSUNG_KEYS[value];
         if (!key || !(this.getStoreValue('inputs') || []).includes(value)) throw new Error(this.homey.__('speakerDevice.unsupported'));
-        const {tv, on} = await this.readPower();
-        if (!tv || tv.power !== 'on' || on === false) throw new Error(this.homey.__('speakerDevice.tvOff'));
+        if (this.inputBusy) throw new Error('Another TV input change is in progress.');
+        this.inputBusy = true;
         try {
+            const {tv, on} = await this.readPower();
+            if (!tv || tv.power !== 'on' || on === false) throw new Error(this.homey.__('speakerDevice.tvOff'));
+            if (value === 'tv' || value.startsWith('hdmi_')) {
+                let credentials = this.getStoreValue('samsungIpControl');
+                if (credentials && credentials.id !== tv.id) throw new Error('Samsung IP Control identity changed.');
+                if (!credentials && value.startsWith('hdmi_')) {
+                    try {
+                        credentials = {...await samsungIp.pair(tv.host), id: tv.id};
+                        await this.setStoreValue('samsungIpControl', credentials);
+                    } catch (error) {
+                        if (error.code !== 'ECONNREFUSED') throw error;
+                    }
+                }
+                if (credentials) {
+                    await samsungIp.select(tv.host, credentials, value === 'tv' ? 'TV' : `HDMI${value.slice(-1)}`);
+                    return;
+                }
+            }
             const token = await samsung.sendKey(tv.host, this.getStoreValue('samsungToken'), key);
             if (token && token !== this.getStoreValue('samsungToken')) await this.setStoreValue('samsungToken', token);
         } catch (error) {
             if (error instanceof samsung.PermissionError) throw new Error(this.homey.__('speakerDevice.tvPermission'));
             throw error;
+        } finally {
+            this.inputBusy = false;
         }
     }
 
@@ -220,6 +276,7 @@ class SpeakerDevice extends Homey.Device {
             await this.addCapability('onoff');
             this.registerListeners();
         }
+        if (tv.frame) await this.syncFrameButton();
         if (tv.power === 'on') {
             await this.syncInputs(speakerInputs.titles(this.homey, speakerInputs.samsungInputs({kind: 'tv', samsung: true}), true));
         }
@@ -244,16 +301,51 @@ class SpeakerDevice extends Homey.Device {
         const known = this.getStoreValue('samsung');
         const {tv, on} = await this.readPower();
         if (!tv && !known) return;
-        if (on !== null && this.hasCapability('onoff') && this.getCapabilityValue('onoff') !== on) {
-            await this.setCapabilityValue('onoff', on);
+        const powered = tv?.frame && this.frameOffMode() === 'off' ? tv.power === 'on' : on;
+        if (powered !== null && this.hasCapability('onoff') && this.getCapabilityValue('onoff') !== powered) {
+            await this.setCapabilityValue('onoff', powered);
         }
         if (known && !this.getAvailable()) await this.setAvailable();
     }
 
-    async pressPower(host) {
+    async pressPower(host, fullyOff = false) {
         try {
-            const token = await samsung.sendKey(host, this.getStoreValue('samsungToken'), 'KEY_POWER');
+            const token = fullyOff
+                ? await samsung.powerOff(host, this.getStoreValue('samsungToken'))
+                : await samsung.sendKey(host, this.getStoreValue('samsungToken'), 'KEY_POWER');
             if (token && token !== this.getStoreValue('samsungToken')) await this.setStoreValue('samsungToken', token);
+        } catch (error) {
+            if (error instanceof samsung.PermissionError) throw new Error(this.homey.__('speakerDevice.tvPermission'));
+            throw error;
+        }
+    }
+
+    async setArtMode() {
+        if (!this.getStoreValue('samsung')?.frame) throw new Error(this.homey.__('speakerDevice.unsupported'));
+        if (this.powerBusy) throw new Error('Another TV power command is in progress.');
+        const before = await this.describeTv();
+        if (!before || before.power !== 'on') await this.setPower(true);
+        if (this.powerBusy) throw new Error('Another TV power command is in progress.');
+        this.powerBusy = true;
+        try {
+            const tv = await this.describeTv();
+            if (!tv?.frame || tv.power !== 'on') throw new Error(this.homey.__('speakerDevice.tvUnreachable'));
+            await this.enterArtMode(tv);
+        } catch (error) {
+            if (error instanceof samsung.PermissionError) throw new Error(this.homey.__('speakerDevice.tvPermission'));
+            throw error;
+        } finally {
+            this.powerBusy = false;
+            this.powerCheckedAt = 0;
+            this.scheduleRefresh(3000);
+        }
+    }
+
+    async enterArtMode(tv) {
+        try {
+            const token = await samsung.setArtMode(tv.host, this.getStoreValue('samsungToken'));
+            if (token && token !== this.getStoreValue('samsungToken')) await this.setStoreValue('samsungToken', token);
+            await this.setCapabilityValue('onoff', this.frameOffMode() === 'off');
         } catch (error) {
             if (error instanceof samsung.PermissionError) throw new Error(this.homey.__('speakerDevice.tvPermission'));
             throw error;
@@ -277,10 +369,19 @@ class SpeakerDevice extends Homey.Device {
 
     // Resolves true when switching on started from a confirmed off state (reachable in standby or art mode,
     // or seen in standby while waking); a TV that was only unreachable and came back on is not confirmed.
-    async setPower(value) {
+    async setPower(value, {automatic = false, fullyOff = false} = {}) {
+        if (this.powerBusy) throw new Error('Another TV power command is in progress.');
         this.powerBusy = true;
         try {
             const {tv, on} = await this.readPower();
+            if (automatic && on === null) throw new Error('The Frame art status could not be verified.');
+            if (!value && tv?.frame) {
+                if (tv.power === 'on') {
+                    if (fullyOff || this.frameOffMode(automatic) === 'off') await this.pressPower(tv.host, true);
+                    else if (on !== false) await this.enterArtMode(tv);
+                }
+                return false;
+            }
             if (on === null) {
                 // A Frame whose art status can't be read: a manual command acts like the remote's power button.
                 // The resulting state is unknown, so the stored On/Off value is put back once Homey has stored the request.
@@ -340,10 +441,11 @@ class SpeakerDevice extends Homey.Device {
         if (this.powerBusy) return;
         const info = (this.homey.app.speakerPlayback?.speakers || []).find(speaker => speaker.id === this.speakerId);
         if (widgetPlayback.owned(this.homey, this.speakerId) || (info && controller.isOwned(info))) return;
-        const {on} = await this.readPower();
+        const {tv, on} = await this.readPower();
         if (on !== true) return;
-        await this.setPower(false);
-        await this.setCapabilityValue('onoff', false).catch(() => {});
+        await this.setPower(false, {automatic: true});
+        await this.setCapabilityValue('onoff', Boolean(tv?.frame &&
+            this.frameOffMode(true) === 'art' && this.frameOffMode() === 'off'));
     }
 
     async updateArtwork(url) {

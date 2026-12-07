@@ -173,7 +173,8 @@ test('Sonos controller follows existing groups, reads native queue and only edit
     const {rooms: initial} = await control('listRooms');
     assert(initial.find(room => room.id === ID('living')).coordinator);
     assert.equal(initial.find(room => room.id === ID('study')).otherGroup, 'office');
-    await assert.rejects(control('joinRoom', {value: ID('study')}), /invalidAction/);
+    assert(initial.find(room => room.id === ID('study')).editable);
+    await assert.rejects(control('joinRoom', {value: kitchen}), /invalidAction/);
     assert(!calls.some(call => call.action === 'SetAVTransportURI'));
     const stored = {announcement_speaker: {id: kitchen}};
     const player = {getData: () => ({id: 'ump'}), getAvailable: () => true,

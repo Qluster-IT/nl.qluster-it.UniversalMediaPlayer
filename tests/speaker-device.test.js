@@ -68,6 +68,7 @@ function samsungDevice(store) {
         homey: {__: key => key, setTimeout: callback => setImmediate(callback), clearTimeout() {},
             app: {speakerPlayback: {speakerInfo: () => ({host: '192.168.1.61', model: 'QE49LS03', samsung: true})}}},
         getStoreValue(key) { return this.store[key]; },
+        getSetting(key) { return this.store.settings?.[key]; },
         async setStoreValue(key, value) { this.store[key] = value; },
         hasCapability: capability => capability in values,
         getCapabilityValue: capability => values[capability],
@@ -97,11 +98,12 @@ test('Samsung TV power uses the remote power key and stores the token the TV iss
         };
         samsung.artMode = async () => false;
         samsung.sendKey = async (host, token, key) => { keys.push([host, token, key]); return 'issued'; };
-        const {device} = samsungDevice({samsungToken: 'old'});
+        samsung.powerOff = async (host, token) => { keys.push([host, token, 'HOLD_POWER']); return 'issued'; };
+        const {device} = samsungDevice({samsungToken: 'old', settings: {frame_manual_off: 'off'}});
         await device.setPower(true);
         assert.deepEqual(keys, []);
         await device.setPower(false);
-        assert.deepEqual(keys, [['192.168.1.61', 'old', 'KEY_POWER']]);
+        assert.deepEqual(keys, [['192.168.1.61', 'old', 'HOLD_POWER']]);
         assert.equal(device.store.samsungToken, 'issued');
         assert.deepEqual(device.store.samsung, {id: 'uuid:remote', host: '192.168.1.61', mac: 'd4:9d:c0:2f:e0:1d', frame: true});
         // The renderer UUID differs from the TV's remote ID: match the model once, then require the stored ID.
@@ -116,7 +118,7 @@ test('Samsung TV power uses the remote power key and stores the token the TV iss
     }
 });
 
-test('an unreadable Frame art status keeps its stored power and treats manual power as the remote button', async () => {
+test('a Frame is powered in Art mode and full Off does not depend on art status', async () => {
     const samsung = require('../lib/samsung-tv');
     const original = {...samsung};
     const keys = [];
@@ -124,22 +126,163 @@ test('an unreadable Frame art status keeps its stored power and treats manual po
         samsung.describe = async () => ({id: 'uuid:remote', power: 'on', frame: true, mac: 'd4:9d:c0:2f:e0:1d'});
         samsung.artMode = async () => null;
         samsung.sendKey = async (host, token, key) => { keys.push(key); };
-        const {device, values} = samsungDevice({samsungToken: 'token', samsung: {id: 'uuid:remote', host: '192.168.1.61'}});
+        samsung.powerOff = async () => { keys.push('HOLD_POWER'); };
+        const {device, values} = samsungDevice({samsungToken: 'token',
+            settings: {frame_manual_off: 'off'}, samsung: {id: 'uuid:remote', host: '192.168.1.61'}});
         values.onoff = false;
         await device.refreshPower();
-        assert.equal(values.onoff, false);
+        assert.equal(values.onoff, true);
+        values.onoff = false;
         for (const requested of [false, true]) {
             await device.setPower(requested);
             values.onoff = requested; // Homey stores the requested value after the listener.
             await new Promise(setImmediate);
             assert.equal(values.onoff, false);
         }
-        assert.deepEqual(keys, ['KEY_POWER', 'KEY_POWER']);
+        assert.deepEqual(keys, ['HOLD_POWER', 'KEY_POWER']);
         assert.equal(await device.autoPowerOn(), false);
         assert.equal(keys.length, 2);
     } finally {
         Object.assign(samsung, original);
     }
+});
+
+test('the Art button is Frame-only and sets Art mode without toggling unreadable power', async t => {
+    const samsung = require('../lib/samsung-tv');
+    t.mock.method(samsung, 'describe', async () => ({id: 'uuid:remote', power: 'on', frame: true}));
+    t.mock.method(samsung, 'artMode', async () => null);
+    t.mock.method(samsung, 'sendKey', async () => assert.fail('Art mode must not toggle power.'));
+    const art = t.mock.method(samsung, 'setArtMode', async () => 'issued');
+    const {device, values} = samsungDevice({samsungToken: 'old', settings: {frame_manual_off: 'off'}});
+    await device.describeTv();
+    assert(device.hasCapability('button.art_mode'));
+    assert.equal(device.options['button.art_mode'].title.nl, 'Art-modus');
+    await device.setArtMode();
+    await device.setArtMode();
+    assert.equal(art.mock.callCount(), 2);
+    assert.equal(device.store.samsungToken, 'issued');
+    assert.equal(values.onoff, true);
+    t.mock.method(samsung, 'setArtMode', async () => { throw new Error('Art rejected'); });
+    await assert.rejects(device.setArtMode(), /Art rejected/);
+    t.mock.method(samsung, 'describe', async () => ({id: 'uuid:other', power: 'on', frame: false}));
+    const {device: normal} = samsungDevice({});
+    await normal.describeTv();
+    assert(!normal.hasCapability('button.art_mode'));
+    await assert.rejects(normal.setArtMode(), /unsupported/);
+});
+
+test('Frame Off works from Art mode without changing announcement restoration', async t => {
+    const samsung = require('../lib/samsung-tv');
+    let power = 'on';
+    t.mock.method(samsung, 'describe', async () => ({id: 'uuid:remote', power, frame: true}));
+    t.mock.method(samsung, 'artMode', async () => true);
+    const off = t.mock.method(samsung, 'powerOff', async () => null);
+    const key = t.mock.method(samsung, 'sendKey', async () => null);
+    const {device} = samsungDevice({samsungToken: 'token', settings: {frame_manual_off: 'off'}});
+    device.homey.drivers = {getDriver: () => ({getDevices: () => []})};
+    await device.setPower(false);
+    assert.equal(off.mock.callCount(), 1);
+    assert.equal(key.mock.callCount(), 0);
+    power = 'standby';
+    await device.setPower(false);
+    assert.equal(off.mock.callCount(), 1);
+    power = 'on';
+    t.mock.method(samsung, 'artMode', async () => false);
+    const art = t.mock.method(samsung, 'setArtMode', async () => null);
+    await device.autoPowerOff();
+    assert.equal(off.mock.callCount(), 1);
+    assert.equal(art.mock.callCount(), 1);
+});
+
+test('Frame automatic off defaults to Art and only holds Power for the full-off setting', async t => {
+    const samsung = require('../lib/samsung-tv');
+    let frame = true, art = false;
+    t.mock.method(samsung, 'describe', async () => ({id: 'uuid:remote', power: 'on', frame}));
+    t.mock.method(samsung, 'artMode', async () => art);
+    const off = t.mock.method(samsung, 'powerOff', async () => null);
+    const key = t.mock.method(samsung, 'sendKey', async () => null);
+    const setArt = t.mock.method(samsung, 'setArtMode', async () => null);
+    const {device, values} = samsungDevice({samsungToken: 'token'});
+    device.homey.drivers = {getDriver: () => ({getDevices: () => []})};
+    let setting;
+    device.getSetting = name => name === 'frame_auto_off' ? setting : 'off';
+    const definition = require('../drivers/playbackdevice/driver.compose.json').settings
+        .find(entry => entry.id === 'frame_auto_off');
+    for (setting of [undefined, definition.value]) {
+        await device.autoPowerOff();
+        assert.equal(values.onoff, true);
+    }
+    assert.equal(setArt.mock.callCount(), 2);
+    assert.equal(key.mock.callCount(), 0);
+    assert.equal(off.mock.callCount(), 0);
+    setting = 'off';
+    await device.autoPowerOff();
+    assert.equal(off.mock.callCount(), 1);
+    assert.equal(values.onoff, false);
+    art = null;
+    await device.autoPowerOff();
+    assert.equal(off.mock.callCount(), 1);
+    await assert.rejects(device.setPower(false, {automatic: true}), /could not be verified/);
+    frame = false;
+    await device.autoPowerOff();
+    assert.equal(key.mock.callCount(), 1);
+    assert.equal(off.mock.callCount(), 1);
+    assert.equal(values.onoff, false);
+});
+
+test('the Art button wakes a fully-off Frame before requesting Art mode', async t => {
+    const samsung = require('../lib/samsung-tv');
+    let power = 'standby';
+    t.mock.method(samsung, 'describe', async () => ({id: 'uuid:remote', power, frame: true}));
+    const wake = t.mock.method(samsung, 'wake', async () => { power = 'on'; });
+    t.mock.method(samsung, 'sendKey', async () => assert.fail('A waking Frame must not receive a power toggle.'));
+    const art = t.mock.method(samsung, 'setArtMode', async () => {
+        assert.equal(power, 'on');
+    });
+    const {device} = samsungDevice({samsung: {id: 'uuid:remote', frame: true,
+        host: '192.168.1.61', mac: 'd4:9d:c0:2f:e0:1d'}});
+    await device.setArtMode();
+    assert.equal(wake.mock.callCount(), 1);
+    assert.equal(art.mock.callCount(), 1);
+});
+
+test('manual Frame Off defaults to Art and the extra button swaps title and action', async t => {
+    const samsung = require('../lib/samsung-tv');
+    let art = null;
+    t.mock.method(samsung, 'describe', async () => ({id: 'uuid:remote', power: 'on', frame: true}));
+    t.mock.method(samsung, 'artMode', async () => art);
+    const setArt = t.mock.method(samsung, 'setArtMode', async () => { art = true; });
+    const off = t.mock.method(samsung, 'powerOff', async () => null);
+    t.mock.method(samsung, 'sendKey', async () => assert.fail('Off must not toggle unknown Frame power.'));
+    const {device, values} = samsungDevice({samsungToken: 'token'});
+    const listeners = {};
+    device.registerCapabilityListener = (name, handler) => { listeners[name] = handler; };
+    device.registerListeners = Object.getPrototypeOf(device).registerListeners;
+    device.settle = task => task;
+    await device.describeTv();
+    assert.equal(device.options['button.art_mode'].title.nl, 'Uit');
+    const definition = require('../drivers/playbackdevice/driver.compose.json').settings
+        .find(entry => entry.id === 'frame_manual_off');
+    device.store.settings = {frame_manual_off: definition.value};
+    await listeners.onoff(false);
+    assert.equal(setArt.mock.callCount(), 1);
+    assert.equal(values.onoff, false);
+    await listeners.onoff(false);
+    assert.equal(setArt.mock.callCount(), 1);
+    await listeners['button.art_mode']();
+    assert.equal(off.mock.callCount(), 1);
+    assert.equal(setArt.mock.callCount(), 1);
+
+    await device.onSettings({newSettings: {frame_manual_off: 'off'}, changedKeys: ['frame_manual_off']});
+    device.store.settings.frame_manual_off = 'off';
+    assert.equal(device.options['button.art_mode'].title.nl, 'Art-modus');
+    await device.refreshPower();
+    assert.equal(values.onoff, true);
+    await listeners.onoff(false);
+    assert.equal(off.mock.callCount(), 2);
+    await listeners['button.art_mode']();
+    assert.equal(setArt.mock.callCount(), 2);
+    assert.equal(values.onoff, true);
 });
 
 test('a switched-off Samsung TV is woken repeatedly until it reports on and stays available', async () => {
@@ -182,12 +325,15 @@ test('slow TV power commands finish in the background, fast failures are reporte
 
 test('Samsung TV inputs become media_input values and are selected with their remote keys', async () => {
     const samsung = require('../lib/samsung-tv');
+    const samsungIp = require('../lib/samsung-ip-control');
     const original = {...samsung};
+    const originalIp = {...samsungIp};
     const keys = [];
     let power = 'on';
     try {
         samsung.describe = async () => ({id: 'uuid:remote', power, frame: false, mac: 'd4:9d:c0:2f:e0:1d'});
         samsung.sendKey = async (host, token, key) => { keys.push(key); return token; };
+        samsungIp.pair = async () => { throw Object.assign(new Error('IP Remote unavailable'), {code: 'ECONNREFUSED'}); };
         const {device} = samsungDevice({samsungToken: 'token', samsung: {id: 'uuid:remote', host: '192.168.1.61'}});
         await device.describeTv();
         assert.deepEqual(device.options.media_input.values.map(item => item.id), ['tv', 'hdmi_1', 'hdmi_2', 'hdmi_3', 'hdmi_4']);
@@ -200,6 +346,56 @@ test('Samsung TV inputs become media_input values and are selected with their re
         assert.deepEqual(keys, ['KEY_HDMI2']);
     } finally {
         Object.assign(samsung, original);
+        Object.assign(samsungIp, originalIp);
+    }
+});
+
+test('Samsung HDMI selection pairs once and uses the exact input without falling back after errors', async () => {
+    const samsung = require('../lib/samsung-tv');
+    const samsungIp = require('../lib/samsung-ip-control');
+    const original = {...samsung}, originalIp = {...samsungIp};
+    const calls = [];
+    try {
+        samsung.describe = async () => ({id: 'uuid:remote', power: 'on', frame: false});
+        samsung.sendKey = async () => assert.fail('IP Control failures must not trigger a remote key.');
+        samsungIp.pair = async host => { calls.push(['pair', host]); return {token: 'token', fingerprint: 'fingerprint'}; };
+        samsungIp.select = async (host, credentials, input) => calls.push(['select', host, credentials.id, input]);
+        const {device} = samsungDevice({samsung: {id: 'uuid:remote', host: '192.168.1.61'}, inputs: ['tv', 'hdmi_1', 'hdmi_2']});
+        await device.selectInput('hdmi_1');
+        await device.selectInput('hdmi_2');
+        await device.selectInput('tv');
+        assert.deepEqual(calls, [
+            ['pair', '192.168.1.61'],
+            ['select', '192.168.1.61', 'uuid:remote', 'HDMI1'],
+            ['select', '192.168.1.61', 'uuid:remote', 'HDMI2'],
+            ['select', '192.168.1.61', 'uuid:remote', 'TV']
+        ]);
+        samsungIp.select = async () => { throw new Error('TV rejected input'); };
+        await assert.rejects(device.selectInput('hdmi_1'), /TV rejected input/);
+    } finally {
+        Object.assign(samsung, original);
+        Object.assign(samsungIp, originalIp);
+    }
+});
+
+test('Samsung input requests cannot race a pairing or hide pairing errors', async () => {
+    const samsung = require('../lib/samsung-tv');
+    const samsungIp = require('../lib/samsung-ip-control');
+    const original = {...samsung}, originalIp = {...samsungIp};
+    try {
+        samsung.describe = async () => ({id: 'uuid:remote', power: 'on', frame: false});
+        samsung.sendKey = async () => assert.fail('Pairing failure must not send a remote key.');
+        let rejectPair;
+        samsungIp.pair = () => new Promise((resolve, reject) => { rejectPair = reject; });
+        const {device} = samsungDevice({samsung: {id: 'uuid:remote', host: '192.168.1.61'}, inputs: ['tv', 'hdmi_1']});
+        const first = device.selectInput('hdmi_1');
+        await new Promise(resolve => setImmediate(resolve));
+        await assert.rejects(device.selectInput('tv'), /input change is in progress/);
+        rejectPair(new Error('Pairing denied'));
+        await assert.rejects(first, /Pairing denied/);
+    } finally {
+        Object.assign(samsung, original);
+        Object.assign(samsungIp, originalIp);
     }
 });
 test('announcement auto-power only switches on confirmed-off TVs and switches off only what it switched on', async () => {
